@@ -1,0 +1,651 @@
+{
+  "name": "AOP Benchmark Data Pipeline v.0.1.0",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "17ff279e-5bfb-488f-a6dc-4f1a44080ec9",
+      "name": "When clicking ‘Execute workflow’"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"run_id\": \"TEST-AOP-002\",\n  \"benchmark_batch\": \"TEST-BATCH-001\",\n  \"model\": \"qwen3:4b-instruct-2507-q4_K_M\",\n  \"context_capacity\": 4096,\n  \"total_duration_ns\": 10240000000,\n  \"load_duration_ns\": 740000000,\n  \"prompt_eval_count\": 25,\n  \"prompt_eval_duration_ns\": 107093900,\n  \"eval_count\": 254,\n  \"eval_duration_ns\": 9263311451,\n  \"model_size_bytes\": 3200000000,\n  \"status\": \"completed\",\n  \"is_test\": true\n}\n",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        224,
+        0
+      ],
+      "id": "d95e686e-455b-41be-aedf-9ce0954c33c0",
+      "name": "Benchmark Test Data"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nreturn items.map(item => {\n  const data = item.json;\n  const errors = [];\n\n  // Validate required string fields\n  const requiredStrings = [\n    'run_id',\n    'benchmark_batch',\n    'model'\n  ];\n\n  for (const field of requiredStrings) {\n    if (\n      typeof data[field] !== 'string' ||\n      data[field].trim() === ''\n    ) {\n      errors.push(`${field} is missing or invalid`);\n    }\n  }\n\n  // Validate positive integer fields\n  const requiredNumbers = [\n    'context_capacity',\n    'total_duration_ns',\n    'prompt_eval_count',\n    'prompt_eval_duration_ns',\n    'eval_count',\n    'eval_duration_ns',\n    'model_size_bytes'\n  ];\n\n  for (const field of requiredNumbers) {\n    if (\n      !Number.isSafeInteger(data[field]) ||\n      data[field] <= 0\n    ) {\n      errors.push(`${field} must be a positive integer`);\n    }\n  }\n\n  // Validate model loading duration\n  if (\n    !Number.isSafeInteger(data.load_duration_ns) ||\n    data.load_duration_ns < 0\n  ) {\n    errors.push('Invalid load duration');\n  }\n\n  // Validate benchmark status\n  if (data.status !== 'completed') {\n    errors.push('Benchmark is not completed');\n  }\n\n  // Prevent production data ingestion\n  if (data.is_test !== true) {\n    errors.push('Only test data is allowed');\n  }\n\n  return {\n    ...item,\n    json: {\n      ...data,\n      validation_passed: errors.length === 0,\n      validation_error_count: errors.length,\n      validation_errors: errors,\n      validated_at: new Date().toISOString()\n    }\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        0
+      ],
+      "id": "e191639a-deac-4667-bfeb-765a401582d1",
+      "name": "Validate Benchmark Data"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "6e638e03-7fea-4e9d-aada-1048d9171a9b",
+              "leftValue": "={{ $json.validation_passed }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        672,
+        0
+      ],
+      "id": "7667b9fc-9be4-4ff6-bd9c-1273d517ec36",
+      "name": "Validation passed?"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "=\n{{ {\n  pipeline_status: \"rejected\",\n  error_code: \"BENCHMARK_VALIDATION_FAILED\",\n  run_id: $json.run_id || \"UNKNOWN\",\n  benchmark_batch: $json.benchmark_batch,\n  model: $json.model,\n  error_count: $json.validation_error_count,\n  errors: $json.validation_errors,\n  validated_at: $json.validated_at,\n  handled_at: $now.toISO(),\n  ingestion_allowed: false\n} }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        896,
+        96
+      ],
+      "id": "7098bcab-3d74-48cf-b93d-14ba4f8497d7",
+      "name": "Handle Validation Error"
+    },
+    {
+      "parameters": {
+        "jsCode": "const round = (value) => Number(value.toFixed(2));\n\nreturn $input.all().map((item) => {\n  const data = item.json;\n\n  if (data.validation_passed !== true || data.is_test !== true) {\n    throw new Error(\"Unvalidated or non-test data\");\n  }\n\n  const nsToSeconds = 1e9;\n\n  return {\n    ...item,\n    json: {\n      ...data,\n\n      latency_seconds: round(\n        data.total_duration_ns / nsToSeconds\n      ),\n\n      load_seconds: round(\n        data.load_duration_ns / nsToSeconds\n      ),\n\n      prompt_tokens: data.prompt_eval_count,\n\n      generated_tokens: data.eval_count,\n\n      prompt_tokens_per_second: round(\n        data.prompt_eval_count /\n        (data.prompt_eval_duration_ns / nsToSeconds)\n      ),\n\n      generation_tokens_per_second: round(\n        data.eval_count /\n        (data.eval_duration_ns / nsToSeconds)\n      ),\n\n      model_size_gb: round(\n        data.model_size_bytes / 1e9\n      ),\n\n      pipeline_status: \"normalized\",\n\n      normalized_at: new Date().toISOString()\n    }\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        -96
+      ],
+      "id": "ed7e3697-2f3b-4a24-8504-0291fc3fe115",
+      "name": "Normalize Metrics"
+    },
+    {
+      "parameters": {
+        "jsCode": "const nsToMs = 1e6;\n\nreturn $input.all().map((item) => {\n  const data = item.json;\n\n  // Safety guard: only validated and normalized test data\n  if (\n    data.validation_passed !== true ||\n    data.is_test !== true ||\n    data.pipeline_status !== \"normalized\"\n  ) {\n    throw new Error(\"Data is not eligible for schema mapping\");\n  }\n\n  return {\n    ...item,\n    json: {\n      run_id: data.run_id,\n      batch_id: data.benchmark_batch,\n      benchmark_type: \"test\",\n      timestamp_utc: data.timestamp_utc ?? null,\n      model: data.model,\n      context_window: data.context_capacity,\n\n      prompt_tokens: data.prompt_tokens,\n      generated_tokens: data.generated_tokens,\n\n      total_duration_ms:\n        data.total_duration_ns / nsToMs,\n\n      load_duration_ms:\n        data.load_duration_ns / nsToMs,\n\n      prompt_eval_duration_ms:\n        data.prompt_eval_duration_ns / nsToMs,\n\n      eval_duration_ms:\n        data.eval_duration_ns / nsToMs,\n\n      prompt_tokens_per_sec:\n        data.prompt_tokens_per_second,\n\n      generation_tokens_per_sec:\n        data.generation_tokens_per_second,\n\n      model_size_gb: data.model_size_gb,\n\n      gpu_allocation_pct:\n        data.gpu_allocation_pct ?? null,\n\n      swap_before_mb:\n        data.swap_before_mb ?? null,\n\n      swap_after_mb:\n        data.swap_after_mb ?? null,\n\n      status: data.status,\n      done_reason: data.done_reason ?? null,\n      schema_version: data.schema_version ?? null\n    }\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        -96
+      ],
+      "id": "bf93ee1c-c32e-40b5-ae13-4bd04ff9e7f8",
+      "name": "Map to AOP Schema"
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SANDBOX_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "benchmark_runs",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "=run_id",
+              "lookupValue": "={{ $json.run_id }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1344,
+        -96
+      ],
+      "id": "7316191e-4693-481e-9f13-ea6f9b046da7",
+      "name": "Check Existing Run",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "830c1d59-a779-41fa-a9c6-6c63fe289bcf",
+              "leftValue": "={{ !!$json.run_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1616,
+        -96
+      ],
+      "id": "fb005ab8-0df7-4840-8425-e4304a660fde",
+      "name": "Duplicate Found?"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ {\n  pipeline_status: \"skipped\",\n  reason_code: \"DUPLICATE_RUN_ID\",\n  run_id: $json.run_id,\n  batch_id: $json.batch_id,\n  message: \"Benchmark run already exists\",\n  ingestion_allowed: false,\n  handled_at: $now.toISO()\n} }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        1840,
+        -192
+      ],
+      "id": "97d2b93c-b83d-42bb-a446-07e2eef24b8a",
+      "name": "Skip Duplicate"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "={{ $('Map to AOP Schema').first().json }}\n",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        1840,
+        0
+      ],
+      "id": "4fbc9b89-5d45-435d-b1c6-3c6ff51ec365",
+      "name": "Restore Payload"
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SANDBOX_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "benchmark_runs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "run_id",
+              "displayName": "run_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "batch_id",
+              "displayName": "batch_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "benchmark_type",
+              "displayName": "benchmark_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "timestamp_utc",
+              "displayName": "timestamp_utc",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "model",
+              "displayName": "model",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "context_window",
+              "displayName": "context_window",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "prompt_tokens",
+              "displayName": "prompt_tokens",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "generated_tokens",
+              "displayName": "generated_tokens",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "total_duration_ms",
+              "displayName": "total_duration_ms",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "load_duration_ms",
+              "displayName": "load_duration_ms",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "prompt_eval_duration_ms",
+              "displayName": "prompt_eval_duration_ms",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "eval_duration_ms",
+              "displayName": "eval_duration_ms",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "prompt_tokens_per_sec",
+              "displayName": "prompt_tokens_per_sec",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "generation_tokens_per_sec",
+              "displayName": "generation_tokens_per_sec",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "model_size_gb",
+              "displayName": "model_size_gb",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "gpu_allocation_pct",
+              "displayName": "gpu_allocation_pct",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "swap_before_mb",
+              "displayName": "swap_before_mb",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "swap_after_mb",
+              "displayName": "swap_after_mb",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "done_reason",
+              "displayName": "done_reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "schema_version",
+              "displayName": "schema_version",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2064,
+        0
+      ],
+      "id": "985dde76-9834-48a1-97c5-5211e8254c95",
+      "name": "Append Benchmark"
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SANDBOX_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "benchmark_runs",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "=run_id",
+              "lookupValue": "={{ $json.run_id }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2288,
+        0
+      ],
+      "id": "7c6687d9-53c5-47a8-a986-73d69c5edfbd",
+      "name": "Verify Write",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const expected = $('Restore Payload').first().json;\nconst rows = $input.all().map(item => item.json);\n\nif (rows.length !== 1 || !rows[0].run_id) {\n  throw new Error(\n    `Write verification failed: expected exactly one record for ${expected.run_id}`\n  );\n}\n\nconst actual = rows[0];\n\nconst normalize = value => value ?? '';\n\nconst mismatches = Object.keys(expected).filter(\n  key => normalize(expected[key]) !== normalize(actual[key])\n);\n\nif (mismatches.length > 0) {\n  throw new Error(\n    `Data integrity mismatch: ${mismatches.join(', ')}`\n  );\n}\n\nreturn [{\n  json: {\n    run_id: actual.run_id,\n    batch_id: actual.batch_id,\n    row_number: actual.row_number,\n    pipeline_status: 'verified',\n    write_verified: true,\n    fields_verified: Object.keys(expected).length,\n    verified_at: new Date().toISOString()\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2512,
+        0
+      ],
+      "id": "8c2e4832-a348-46a7-9957-cff0d4fedaf1",
+      "name": "Assert Write Integrity"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When clicking ‘Execute workflow’": {
+      "main": [
+        [
+          {
+            "node": "Benchmark Test Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Benchmark Test Data": {
+      "main": [
+        [
+          {
+            "node": "Validate Benchmark Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Benchmark Data": {
+      "main": [
+        [
+          {
+            "node": "Validation passed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validation passed?": {
+      "main": [
+        [
+          {
+            "node": "Normalize Metrics",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Handle Validation Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Metrics": {
+      "main": [
+        [
+          {
+            "node": "Map to AOP Schema",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map to AOP Schema": {
+      "main": [
+        [
+          {
+            "node": "Check Existing Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Existing Run": {
+      "main": [
+        [
+          {
+            "node": "Duplicate Found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Duplicate Found?": {
+      "main": [
+        [
+          {
+            "node": "Skip Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Restore Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore Payload": {
+      "main": [
+        [
+          {
+            "node": "Append Benchmark",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Benchmark": {
+      "main": [
+        [
+          {
+            "node": "Verify Write",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Write": {
+      "main": [
+        [
+          {
+            "node": "Assert Write Integrity",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "nodeGroups": [],
+  "tags": []
+}

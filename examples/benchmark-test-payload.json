@@ -1,0 +1,15 @@
+{
+  "run_id": "TEST-AOP-002",
+  "benchmark_batch": "TEST-BATCH-001",
+  "model": "qwen3:4b-instruct-2507-q4_K_M",
+  "context_capacity": 4096,
+  "total_duration_ns": 10240000000,
+  "load_duration_ns": 740000000,
+  "prompt_eval_count": 25,
+  "prompt_eval_duration_ns": 107093900,
+  "eval_count": 254,
+  "eval_duration_ns": 9263311451,
+  "model_size_bytes": 3200000000,
+  "status": "completed",
+  "is_test": true
+}
