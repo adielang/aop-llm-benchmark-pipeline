@@ -31,6 +31,10 @@ class Config:
     requested_concurrency: int | None = None
     requested_cache_state: str | None = None
     trial_iteration: int | None = None
+    purpose: str = "diagnostic"
+    fingerprint_source: str | None = None
+    model_format: str | None = None
+    quantization: str | None = None
 
 
 @dataclass(frozen=True)
@@ -47,6 +51,10 @@ class End:
     generation_ns: int | None = None
     loaded_model_memory_bytes: int | None = None
     peak_inference_memory_bytes: int | None = None
+    total_duration_ns: int | None = None
+    load_duration_ns: int | None = None
+    prompt_eval_cached_count: int | None = None
+    done_reason: str | None = None
 
 
 class Adapter(Protocol):
@@ -70,10 +78,12 @@ def measure(config: Config, adapter: Adapter, prompt: str,
     row = asdict(config)
     validate(row, CONFIG)
     row.update(
-        schema_version="0.2.0", source=adapter.source,
+        schema_version="0.2.1", source=adapter.source,
         client_clock="monotonic_ns" if clock is monotonic_ns else "injected_ns",
         prompt_sha256=sha256(prompt.encode("utf-8")).hexdigest(),
         timestamp_utc=datetime.now(UTC).isoformat(),
+        observed_max_output_tokens=None, observed_temperature=None,
+        observed_top_p=None, observed_top_k=None, observed_seed=None,
         observed_context_capacity=None, observed_cache_state=None,
     )
     first = last = terminal = error = None

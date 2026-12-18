@@ -1,4 +1,6 @@
-# Sprint 1.1 offline runner
+# Offline runner
+
+See [Ollama smoke validation](ollama.md) for the live adapter and schema changes.
 
 Run these commands from the repository root with Python 3.12. The runner and tests use only the standard library.
 
@@ -14,7 +16,7 @@ The second command appends one simulated attempt with a fresh run ID. Its script
 `aop/schemas.py` defines two executable Python schemas. Both require every key and reject extra fields. Optional values use JSON null.
 
 - `LEGACY_0_1_0` describes the 21 columns in the [setup guide](setup-guide.md). `map_legacy` accepts completed test payloads and preserves the fixture's null schema version. The regression tests compare the release file hashes, embedded payload, column order and mapped values. They do not execute n8n.
-- `EXTENDED_0_2_0` records one attempt per line. The caller supplies experiment and run IDs, engine and model identity, and any known version, fingerprint and artifact size. Use a distinct run ID for each retry. The adapter declares the source. Sprint 1 ships only the simulator.
+- `EXTENDED_0_2_1` records one attempt per line. The caller supplies experiment and run IDs, engine and model identity, and any known version, fingerprint and artifact size. Use a distinct run ID for each retry. The adapter declares the source. The offline command uses the simulator.
 
 Call `run(config, adapter, prompt, archive, clock)` to measure and append, or `measure` to return a dictionary without writing. The clock defaults to `time.monotonic_ns`. For repeatable tests, supply a callable returning nondecreasing integer nanoseconds at start, each nonempty text delta and stream exit.
 
@@ -32,11 +34,11 @@ The adapter yields zero or more Delta events followed by exactly one End. Empty 
 - client_generation_ms spans the first and last nonempty deliveries on completed streams. A single delivery gives a zero span.
 - client_latency_ms includes setup and final metadata through stream exhaustion or failure.
 - ttft_ms, tpot_ms and client_generation_tokens_per_sec remain null. A delivery can contain multiple tokens or part of one. Aggregate usage may include hidden output. The current adapter contract cannot establish token boundaries or alignment, so it produces no client rate estimate.
-- Engine rates divide positive End counts by the corresponding positive reported durations in seconds. They describe reported usage, including any hidden tokens. Each count records its source independently. Loaded model memory and peak inference memory are independent byte counts.
+- Simulated engine rates divide positive End counts by the corresponding positive reported durations in seconds. They describe reported usage, including any hidden tokens. Each count records its source independently. Loaded model memory and peak inference memory are independent byte counts.
 
 ## Selecting benchmark data
 
-Require benchmark_eligible and the relevant metric_available flag before including a value in performance analysis. Availability alone includes diagnostic observations. Check eligibility_reasons for exclusions. Only completed live requests with the default monotonic clock, positive latency, visible output, positive output usage and explicit warm_up=false qualify. Missing prompt usage or engine durations affect their own rates independently. Group comparable trials by their experiment settings.
+For formal comparisons, require comparative_eligible and the relevant metric_available flag before including a value in performance analysis. Availability alone includes diagnostic observations. Check comparative_reasons for exclusions. The underlying benchmark_eligible check still applies. Only completed live requests with the default monotonic clock, positive latency, visible output, positive output usage and explicit warm_up=false qualify. Missing prompt usage or engine durations affect their own rates independently. Group comparable trials by their experiment settings.
 
 A stream can complete with no text, missing output usage or contradictory counts. These rows retain available measurements for diagnosis. Malformed events, premature EOF and adapter exceptions produce failed rows with elapsed time, any first visible delivery and the exception class. The runner discards incomplete final telemetry and omits prompts, output and exception messages.
 

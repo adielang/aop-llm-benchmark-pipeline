@@ -86,6 +86,10 @@ CONFIG = {
     "engine_version": optional(string),
     "model_fingerprint": optional(string),
     "artifact_size_bytes": optional(count),
+    "purpose": lambda x: x in ("diagnostic", "comparative"),
+    "fingerprint_source": optional(lambda x: x == "ollama:/api/tags.digest"),
+    "model_format": optional(string),
+    "quantization": optional(string),
 }
 
 TELEMETRY = {
@@ -95,19 +99,28 @@ TELEMETRY = {
     "generation_ns": optional(count),
     "loaded_model_memory_bytes": optional(count),
     "peak_inference_memory_bytes": optional(count),
+    "total_duration_ns": optional(count),
+    "load_duration_ns": optional(count),
+    "prompt_eval_cached_count": optional(count),
+    "done_reason": optional(lambda x: x in ("stop", "length", "load", "unload")),
 }
 
-EXTENDED_0_2_0 = {
+EXTENDED_0_2_1 = {
     **CONFIG,
     **TELEMETRY,
-    "schema_version": lambda x: x == "0.2.0",
+    "schema_version": lambda x: x == "0.2.1",
     "source": lambda x: x in ("simulated", "live"),
     "status": lambda x: x in ("completed", "failed"),
     "error": optional(string),
     "client_clock": lambda x: x in ("monotonic_ns", "injected_ns"),
     "timestamp_utc": utc_timestamp,
     "prompt_sha256": lambda x: string(x) and fullmatch("[0-9a-f]{64}", x),
-    "observed_context_capacity": lambda x: x is None,
+    **{f"observed_{name}": lambda x: x is None for name in (
+        "context_capacity", "max_output_tokens", "temperature", "top_p", "top_k", "seed"
+    )},
+    "comparative_eligible": lambda x: type(x) is bool,
+    "comparative_reasons": lambda x: isinstance(x, list),
+    "native_source": optional(lambda x: x == "ollama:/api/chat.done"),
     "observed_cache_state": lambda x: x is None,
     "first_visible_content_ms": optional(number),
     "timing_boundaries": lambda x: isinstance(x, dict),
@@ -157,12 +170,31 @@ def metrics(row):
     if row["client_latency_ms"] == 0:
         reasons.append("zero_latency")
 
+    ollama = row["engine"] == "ollama" and row["source"] == "live"
+    comparative = reasons.copy()
+    if row["purpose"] != "comparative":
+        comparative.append("diagnostic")
+    for field in ("scenario_id", "prompt_id", "trial_iteration", "engine_version",
+                  "model_fingerprint", "fingerprint_source", "requested_context_capacity",
+                  "requested_max_output_tokens", "requested_temperature", "requested_top_p",
+                  "requested_top_k", "requested_seed"):
+        if row[field] is None:
+            comparative.append("missing_" + field)
+    if not row["artifact_size_bytes"]:
+        comparative.append("missing_artifact_size")
+    if row["requested_cache_state"] not in ("cold", "warm"):
+        comparative.append("unspecified_cache_plan")
+    if row["requested_concurrency"] != 1:
+        comparative.append("unsupported_concurrency")
+    if not ollama or not fullmatch(r"(?:sha256:)?[a-f0-9]{64}", row["model_fingerprint"] or ""):
+        comparative.append("unverified_model")
+
     # Text deltas expose neither tokenizer boundaries nor visible token counts.
     rates = {
         "ttft_ms": None,
         "tpot_ms": None,
         "client_generation_tokens_per_sec": None,
-        "engine_prompt_tokens_per_sec": rate(row["prompt_tokens"] or None, row["prompt_eval_ns"]),
+        "engine_prompt_tokens_per_sec": None if ollama else rate(row["prompt_tokens"] or None, row["prompt_eval_ns"]),
         "engine_generation_tokens_per_sec": rate(n or None, row["generation_ns"]),
     }
     available = {key: value is not None for key, value in rates.items()}
@@ -171,12 +203,15 @@ def metrics(row):
     source = "simulated_end" if row["source"] == "simulated" else "adapter_end"
     return {
         **rates,
+        "native_source": "ollama:/api/chat.done" if ollama and not failed else None,
+        "comparative_eligible": not comparative,
+        "comparative_reasons": comparative,
         "metric_available": available,
         "benchmark_eligible": not reasons,
         "eligibility_reasons": reasons,
         "token_count_source": {
-            key: source if row[key] is not None else None
-            for key in ("prompt_tokens", "generated_tokens")
+            key: (native if ollama else source) if row[key] is not None else None
+            for key, native in (("prompt_tokens", "prompt_eval_count"), ("generated_tokens", "eval_count"))
         },
         "token_alignment": "unknown" if first is not None and n else "unavailable",
         "timing_quality": "partial" if failed else "content_delivery" if first is not None else "latency_only",
@@ -190,7 +225,7 @@ def metrics(row):
 
 
 def validate_extended(row):
-    validate(row, EXTENDED_0_2_0)
+    validate(row, EXTENDED_0_2_1)
     failed = row["status"] == "failed"
     if failed != (row["error"] is not None):
         raise ValueError("Inconsistent error status")
