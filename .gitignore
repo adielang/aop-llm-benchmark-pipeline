@@ -16,3 +16,18 @@
 node_modules/
 __pycache__/
 .venv/
+
+# Local benchmark archives and test scratch files
+/results/
+/archives/
+*.jsonl
+*.jsonl.*
+/tmp/
+/tmp????????/
+.pytest_cache/
+.coverage*
+*.py[cod]
+.aws/
+*.p12
+*.pfx
+*secrets*.json

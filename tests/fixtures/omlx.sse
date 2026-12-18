@@ -1,0 +1,4 @@
+data: {"model":"Qwen3-4B-Instruct-2507-4bit","choices":[{"delta":{"content":"test"},"finish_reason":"stop"}],"usage":{"prompt_tokens":17,"completion_tokens":3,"prompt_tokens_details":{"cached_tokens":8},"generation_time":1.5},"metrics":{"device":{"unknown_counter":42},"peak_memory_gb":2.5,"private":"omitted"}}
+
+data: [DONE]
+

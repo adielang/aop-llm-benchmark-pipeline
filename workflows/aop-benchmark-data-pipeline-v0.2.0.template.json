@@ -1,0 +1,322 @@
+{
+  "name": "AOP analytics v0.2.0 sandbox",
+  "nodes": [
+    {
+      "name": "One analytics row",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "id": "fb4625f2-0b7c-4492-9634-d25cd192a33e",
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "inputSource": "passthrough"
+      }
+    },
+    {
+      "name": "Validate and normalize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "60c53453-171c-490d-b7db-a85c57dc242c",
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const columns = [\"run_id\", \"analytics_version\", \"record_format\", \"measurement_class\", \"analytics_exclusions\", \"formal_cross_engine_eligible\", \"experiment_id\", \"scenario_id\", \"prompt_id\", \"requested_context_capacity\", \"requested_max_output_tokens\", \"requested_temperature\", \"requested_top_p\", \"requested_top_k\", \"requested_seed\", \"warm_up\", \"requested_concurrency\", \"requested_cache_state\", \"trial_iteration\", \"engine\", \"model\", \"engine_version\", \"model_fingerprint\", \"artifact_size_bytes\", \"purpose\", \"fingerprint_source\", \"model_format\", \"quantization\", \"prompt_tokens\", \"generated_tokens\", \"prompt_eval_ns\", \"generation_ns\", \"loaded_model_memory_bytes\", \"peak_inference_memory_bytes\", \"total_duration_ns\", \"load_duration_ns\", \"prompt_eval_cached_count\", \"done_reason\", \"schema_version\", \"source\", \"status\", \"error\", \"client_clock\", \"timestamp_utc\", \"prompt_sha256\", \"observed_context_capacity\", \"observed_max_output_tokens\", \"observed_temperature\", \"observed_top_p\", \"observed_top_k\", \"observed_seed\", \"comparative_eligible\", \"comparative_reasons\", \"native_source\", \"observed_cache_state\", \"first_visible_content_ms\", \"timing_boundaries\", \"timing_quality\", \"token_count_source\", \"token_alignment\", \"client_rate_quality\", \"benchmark_eligible\", \"eligibility_reasons\", \"metric_available\", \"ttft_ms\", \"client_generation_ms\", \"client_latency_ms\", \"tpot_ms\", \"client_generation_tokens_per_sec\", \"engine_prompt_tokens_per_sec\", \"engine_generation_tokens_per_sec\", \"engine_version_source\", \"native_telemetry\", \"unsupported_settings\", \"target_prompt_tokens\", \"repetitions\", \"primer_run_id\", \"resources_before\", \"resources_after\", \"min_output_tokens\", \"observed_model_residency\", \"prompt_kv_cache_state\", \"local_manifest_pin_matched\", \"active_model_verified\", \"metric_eligible\", \"reported_context_capacity\", \"normalized_usage\", \"usage_boundaries\", \"batch_id\", \"benchmark_type\", \"context_window\", \"total_duration_ms\", \"load_duration_ms\", \"prompt_eval_duration_ms\", \"eval_duration_ms\", \"prompt_tokens_per_sec\", \"generation_tokens_per_sec\", \"model_size_gb\", \"gpu_allocation_pct\", \"swap_before_mb\", \"swap_after_mb\", \"before_timestamp_utc\", \"before_swap_used_bytes\", \"before_resident\", \"before_loaded_model_memory_bytes\", \"before_context_capacity\", \"after_timestamp_utc\", \"after_swap_used_bytes\", \"after_resident\", \"after_loaded_model_memory_bytes\", \"after_context_capacity\", \"omlx_model_ttft_ms\", \"omlx_visible_ttft_ms\", \"omlx_prompt_eval_ms\", \"omlx_generation_ms\", \"omlx_total_ms\", \"omlx_model_load_ms\", \"omlx_prompt_tokens_per_sec\", \"omlx_generation_tokens_per_sec\"];\nconst versions = [\"0.2.1\", \"0.3.0\", \"0.3.1\", \"0.4.0\", \"0.4.1\", \"0.4.3\"];\nconst input = $input.all();\nif (input.length !== 1) throw new Error('EXPECTED_ONE_ROW');\nconst r = input[0].json;\nif (Object.keys(r).length !== columns.length || r.analytics_version !== '0.2.0' ||\n    typeof r.run_id !== 'string' || !r.run_id.trim() || r.formal_cross_engine_eligible !== false ||\n    typeof r.model !== 'string' || !r.model.trim()) throw new Error('INVALID_ANALYTICS_ROW');\nconst row = {};\nfor (const key of columns) {\n  const v = r[key];\n  if (v !== null && !(typeof v === 'boolean' || Number.isFinite(v) ||\n      (typeof v === 'string' && v.trim() && v.length <= 50000 && !/^[\\s]*[=+@-]/.test(v)))) {\n    throw new Error('INVALID_OR_UNSAFE_CELL');\n  }\n  row[key] = v ?? '';\n}\nfunction reasons(value) {\n  const list = JSON.parse(value);\n  if (!Array.isArray(list) || list.some(x => typeof x !== 'string' || !x.trim())) throw new Error('INVALID_REASONS');\n  return list;\n}\nconst exclusions = reasons(r.analytics_exclusions);\nlet category = 'diagnostic';\nif (r.record_format === 'extended') {\n  if (!versions.includes(r.schema_version) || !['completed','failed'].includes(r.status) ||\n      !['live','simulated'].includes(r.source) || !['diagnostic','comparative'].includes(r.purpose) ||\n      ![true,false,null].includes(r.warm_up) || typeof r.client_latency_ms !== 'number' ||\n      r.client_latency_ms < 0 || r.benchmark_eligible !== (reasons(r.eligibility_reasons).length === 0) ||\n      r.comparative_eligible !== (reasons(r.comparative_reasons).length === 0)) throw new Error('INVALID_EXTENDED');\n  if (r.warm_up) category = 'warm_up';\n  else if (r.purpose === 'comparative' && r.source === 'live') category = exclusions.length ? 'excluded' : 'eligible';\n  if (category === 'eligible' && (r.schema_version !== '0.4.1' || r.engine !== 'ollama' ||\n      r.warm_up !== false || r.status !== 'completed' || !r.benchmark_eligible || !r.comparative_eligible ||\n      r.active_model_verified !== true || JSON.parse(r.metric_eligible).client_latency_ms !== true))\n    throw new Error('INVALID_ELIGIBILITY');\n} else if (!['legacy_payload','legacy_row'].includes(r.record_format) ||\n           ![null,'0.1.0'].includes(r.schema_version) || r.benchmark_type !== 'test' ||\n           r.status !== 'completed') throw new Error('INVALID_LEGACY');\nif (category !== r.measurement_class || (category === 'eligible') !== !exclusions.length)\n  throw new Error('INVALID_CLASS');\nreturn [{json:row}];"
+      }
+    },
+    {
+      "name": "Read existing IDs",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "id": "c5637f70-99d7-42d7-87a0-7c156fc6f50f",
+      "position": [
+        480,
+        0
+      ],
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SANDBOX_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "analytics_v0_2_0",
+          "mode": "name"
+        },
+        "operation": "read",
+        "options": {
+          "outputFormatting": {
+            "values": {
+              "general": "UNFORMATTED_VALUE"
+            }
+          }
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "stopWorkflow"
+    },
+    {
+      "name": "Check duplicate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "3d853453-fe4b-4e82-a4ea-eea0fcc561b9",
+      "position": [
+        720,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const expected = $('Validate and normalize').first().json;\nconst rows = $input.all().map(i => i.json);\nif (rows.some(r => Object.keys(r).length && typeof r.run_id !== 'string')) throw new Error('INVALID_TABLE');\nconst matches = rows.filter(r => r.run_id === expected.run_id);\nif (matches.length > 1) throw new Error('MULTIPLE_EXISTING_RUN_ID');\nif (matches.length === 1) {\n  for (const [key,value] of Object.entries(expected)) {\n    if ((matches[0][key] ?? '') !== value) throw new Error('CONFLICTING_RUN_ID: ' + key);\n  }\n}\nreturn [{json:{duplicate:matches.length === 1}}];"
+      }
+    },
+    {
+      "name": "Duplicate?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "id": "3997dad6-44fc-4b5c-ad0f-7b1824810672",
+      "position": [
+        960,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "d41a952c-70ed-4d2e-9688-cd524ff567f5",
+              "leftValue": "={{ $json.duplicate }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Restore row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "8b3c92fc-d589-49b2-adf9-bc26d7e2d62f",
+      "position": [
+        1200,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [{json:$('Validate and normalize').first().json}];"
+      }
+    },
+    {
+      "name": "Append row",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "id": "c6b284ce-141b-4563-8a60-714ecafb8666",
+      "position": [
+        1440,
+        0
+      ],
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SANDBOX_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "analytics_v0_2_0",
+          "mode": "name"
+        },
+        "operation": "append",
+        "options": {
+          "cellFormat": "RAW",
+          "handlingExtraData": "error"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "stopWorkflow"
+    },
+    {
+      "name": "Read back",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "id": "fda0c6ce-a241-4eaf-b866-84c8f56b7fc2",
+      "position": [
+        1680,
+        0
+      ],
+      "parameters": {
+        "authentication": "serviceAccount",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_SANDBOX_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "analytics_v0_2_0",
+          "mode": "name"
+        },
+        "operation": "read",
+        "options": {
+          "outputFormatting": {
+            "values": {
+              "general": "UNFORMATTED_VALUE"
+            }
+          }
+        }
+      },
+      "alwaysOutputData": true,
+      "onError": "stopWorkflow"
+    },
+    {
+      "name": "Verify all cells",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "b140a303-930b-41bb-83e5-d356cdcac7f5",
+      "position": [
+        1920,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const expected = $('Validate and normalize').first().json;\nconst matches = $input.all().filter(i => i.json.run_id === expected.run_id);\nif (matches.length !== 1) throw new Error('WRITE_COUNT_MISMATCH');\nconst actual = matches[0].json;\nfor (const [key,value] of Object.entries(expected)) {\n  if ((actual[key] ?? '') !== value) throw new Error('WRITE_MISMATCH: ' + key);\n}\nreturn [{json:{run_id:expected.run_id,pipeline_status:'verified'}}];"
+      }
+    },
+    {
+      "name": "Skip duplicate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "id": "a54fc9f4-fbc2-4542-a6db-22b9245092e5",
+      "position": [
+        1200,
+        -260
+      ],
+      "parameters": {
+        "jsCode": "return [{json:{run_id:$('Validate and normalize').first().json.run_id,pipeline_status:'skipped',reason:'DUPLICATE_RUN_ID'}}];"
+      }
+    }
+  ],
+  "connections": {
+    "One analytics row": {
+      "main": [
+        [
+          {
+            "node": "Validate and normalize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate and normalize": {
+      "main": [
+        [
+          {
+            "node": "Read existing IDs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read existing IDs": {
+      "main": [
+        [
+          {
+            "node": "Check duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check duplicate": {
+      "main": [
+        [
+          {
+            "node": "Duplicate?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Duplicate?": {
+      "main": [
+        [
+          {
+            "node": "Skip duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Restore row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore row": {
+      "main": [
+        [
+          {
+            "node": "Append row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append row": {
+      "main": [
+        [
+          {
+            "node": "Read back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read back": {
+      "main": [
+        [
+          {
+            "node": "Verify all cells",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

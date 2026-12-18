@@ -1,0 +1,4 @@
+{"model":"qwen3:4b-instruct-2507-q4_K_M","done":false,"message":{"role":"assistant"}}
+{"model":"qwen3:4b-instruct-2507-q4_K_M","done":false,"message":{"content":"","thinking":"secret thought"}}
+{"model":"qwen3:4b-instruct-2507-q4_K_M","done":false,"message":{"content":"secret output"}}
+{"model":"qwen3:4b-instruct-2507-q4_K_M","done":true,"message":{"content":"!"},"total_duration":80000000,"load_duration":5000000,"prompt_eval_duration":20000000,"prompt_eval_count":15,"prompt_eval_cached_count":7,"eval_count":4,"eval_duration":50000000,"done_reason":"stop"}
