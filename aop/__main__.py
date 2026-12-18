@@ -1,29 +1,48 @@
 import argparse
+import getpass
 import sys
+import warnings
 from pathlib import Path
 from uuid import uuid4
 
+from . import omlx
 from .ollama import MODEL, Ollama
 from .runner import Config, Delta, End, Simulated, run
 
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
-    parser = argparse.ArgumentParser(description="Append an offline simulation or run ollama-smoke ARCHIVE")
-    smoke = args[:1] == ["ollama-smoke"]
+    parser = argparse.ArgumentParser(description="Append an offline simulation or run ollama-smoke or omlx-smoke ARCHIVE")
+    is_omlx = args[:1] == ["omlx-smoke"]
+    smoke = is_omlx or args[:1] == ["ollama-smoke"]
+    if is_omlx:
+        parser.add_argument("--engine-version")
+        parser.add_argument("--artifact-sha256")
+        parser.add_argument("--artifact-size-bytes", type=int)
     if smoke:
-        parser.add_argument("command", choices=["ollama-smoke"])
+        parser.add_argument("command", choices=["ollama-smoke", "omlx-smoke"])
     parser.add_argument("archive", type=Path)
-    archive = parser.parse_args(args).archive
+    opts = parser.parse_args(args)
+    archive = opts.archive
     if smoke:
         if archive.suffix != ".jsonl":
             parser.error("Smoke archive must end in .jsonl")
-        config = Config("ollama-smoke", str(uuid4()), "ollama", MODEL,
+        config = Config(opts.command, str(uuid4()), "omlx" if is_omlx else "ollama",
+                        omlx.MODEL if is_omlx else MODEL,
                         scenario_id="serial-smoke", prompt_id="reply-ok-v1",
-                        requested_context_capacity=4096, requested_max_output_tokens=128,
+                        requested_context_capacity=None if is_omlx else 4096,
+                        requested_max_output_tokens=128,
+                        engine_version=opts.engine_version if is_omlx else None,
+                        model_fingerprint=opts.artifact_sha256 if is_omlx else None,
+                        artifact_size_bytes=opts.artifact_size_bytes if is_omlx else None,
                         requested_concurrency=1, requested_cache_state="unknown")
-        adapter = Ollama()
         try:
+            if is_omlx:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error", getpass.GetPassWarning)
+                    adapter = omlx.OMLX(getpass.getpass("oMLX API key: "))
+            else:
+                adapter = Ollama()
             config = adapter.discover(config)
         except Exception as exc:
             parser.exit(1, f"Discovery failed ({type(exc).__name__})\n")

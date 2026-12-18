@@ -117,7 +117,8 @@ class Ollama:
         if config.model_fingerprint is not None and config.model_fingerprint != digest:
             raise ModelMismatch
         details = model.get("details") or {}
-        result = replace(config, engine_version=version, model_fingerprint=digest,
+        result = replace(config, engine_version=version, engine_version_source="ollama:/api/version",
+                         model_fingerprint=digest,
                          fingerprint_source="ollama:/api/tags.digest",
                          artifact_size_bytes=model["size"], model_format=label(details.get("format")),
                          quantization=label(details.get("quantization_level")))

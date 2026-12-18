@@ -35,6 +35,7 @@ class Config:
     fingerprint_source: str | None = None
     model_format: str | None = None
     quantization: str | None = None
+    engine_version_source: str | None = None
 
 
 @dataclass(frozen=True)
@@ -55,6 +56,7 @@ class End:
     load_duration_ns: int | None = None
     prompt_eval_cached_count: int | None = None
     done_reason: str | None = None
+    native_telemetry: dict | None = None
 
 
 class Adapter(Protocol):
@@ -78,7 +80,7 @@ def measure(config: Config, adapter: Adapter, prompt: str,
     row = asdict(config)
     validate(row, CONFIG)
     row.update(
-        schema_version="0.2.1", source=adapter.source,
+        schema_version="0.3.0", source=adapter.source,
         client_clock="monotonic_ns" if clock is monotonic_ns else "injected_ns",
         prompt_sha256=sha256(prompt.encode("utf-8")).hexdigest(),
         timestamp_utc=datetime.now(UTC).isoformat(),
@@ -128,6 +130,10 @@ def measure(config: Config, adapter: Adapter, prompt: str,
     )
     row.update(metrics(row))
     validate_extended(row)
+    # Optional adapter privacy check runs outside all measured intervals.
+    check = getattr(adapter, "check_result", None)
+    if check is not None:
+        check(row)
     return row
 
 

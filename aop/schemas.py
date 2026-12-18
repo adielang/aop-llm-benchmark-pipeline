@@ -66,7 +66,7 @@ def utc_timestamp(value):
     return parsed.utcoffset() == timedelta(0) and parsed.isoformat() == value
 
 
-CONFIG = {
+CONFIG_021 = {
     "experiment_id": string,
     "scenario_id": optional(string),
     "prompt_id": optional(string),
@@ -92,7 +92,7 @@ CONFIG = {
     "quantization": optional(string),
 }
 
-TELEMETRY = {
+TELEMETRY_021 = {
     "prompt_tokens": optional(count),
     "generated_tokens": optional(count),
     "prompt_eval_ns": optional(count),
@@ -106,8 +106,8 @@ TELEMETRY = {
 }
 
 EXTENDED_0_2_1 = {
-    **CONFIG,
-    **TELEMETRY,
+    **CONFIG_021,
+    **TELEMETRY_021,
     "schema_version": lambda x: x == "0.2.1",
     "source": lambda x: x in ("simulated", "live"),
     "status": lambda x: x in ("completed", "failed"),
@@ -141,6 +141,56 @@ EXTENDED_0_2_1 = {
 }
 
 
+CONFIG = {
+    **CONFIG_021,
+    "engine_version_source": optional(lambda x: x in ("ollama:/api/version", "operator")),
+    "fingerprint_source": optional(lambda x: x in ("ollama:/api/tags.digest", "operator:sha256")),
+}
+
+# Retain field paths and original numeric values. A suffix alone cannot establish
+# whether a duration covers prefill, decode, queueing or the entire request.
+NATIVE_FIELDS = {
+    "prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens",
+    "prompt_tokens_details.cached_tokens", "completion_tokens_details.reasoning_tokens",
+    "cache_read_tokens", "cache_creation_tokens", "cache_hit_tokens",
+    "prompt_tps", "generation_tps", "tokens_per_second", "peak_memory", "peak_memory_gb",
+    "prompt_tokens_per_second", "completion_tokens_per_second", "generation_tokens_per_second",
+    "prompt_ms", "predicted_ms", "prompt_per_second", "predicted_per_second",
+} | {name + suffix for name in (
+    "prompt_time", "generation_time", "completion_time", "total_time", "ttft",
+    "time_to_first_token", "prompt_eval_duration", "generation_duration", "total_duration",
+    "prefill_time", "decode_time",
+) for suffix in ("", "_s", "_ms", "_ns")}
+
+NATIVE_PATHS = {prefix + name for prefix in ("usage.", "timings.", "usage.timings.", "metrics.")
+                for name in NATIVE_FIELDS}
+
+
+def native_values(values):
+    if not isinstance(values, dict):
+        return False
+    prompt = values.get("usage.prompt_tokens")
+    completion = values.get("usage.completion_tokens")
+    total = values.get("usage.total_tokens")
+    if all(count(v) for v in (prompt, completion, total)) and prompt + completion != total:
+        return False
+    cached = values.get("usage.prompt_tokens_details.cached_tokens")
+    if count(prompt) and count(cached) and cached > prompt:
+        return False
+    return all(
+        path in NATIVE_PATHS and (count(v) if path.endswith("tokens") else number(v))
+        for path, v in values.items())
+
+
+TELEMETRY = {**TELEMETRY_021, "native_telemetry": optional(native_values)}
+EXTENDED_0_3_0 = {
+    **EXTENDED_0_2_1, **CONFIG, **TELEMETRY,
+    "schema_version": lambda x: x == "0.3.0",
+    "native_source": optional(lambda x: x in ("ollama:/api/chat.done", "omlx:/v1/chat/completions")),
+    "unsupported_settings": lambda x: isinstance(x, list),
+}
+
+
 def rate(tokens, duration_ns):
     if tokens is not None and duration_ns:
         return tokens / (duration_ns / 1e9)
@@ -171,13 +221,25 @@ def metrics(row):
         reasons.append("zero_latency")
 
     ollama = row["engine"] == "ollama" and row["source"] == "live"
+    current = row["schema_version"] == "0.3.0"
+    omlx = current and row["engine"] == "omlx" and row["source"] == "live"
+    unsupported = [k for k in ("context_capacity", "top_k", "seed")
+                   if omlx and row["requested_" + k] is not None]
     comparative = reasons.copy()
+    if unsupported:
+        comparative.append("unsupported_settings")
+    if omlx and row["prompt_tokens"] is None:
+        comparative.append("missing_prompt_usage")
+    if current and row["engine_version_source"] != ("operator" if omlx else "ollama:/api/version"):
+        comparative.append("missing_version_provenance")
     if row["purpose"] != "comparative":
         comparative.append("diagnostic")
     for field in ("scenario_id", "prompt_id", "trial_iteration", "engine_version",
                   "model_fingerprint", "fingerprint_source", "requested_context_capacity",
                   "requested_max_output_tokens", "requested_temperature", "requested_top_p",
                   "requested_top_k", "requested_seed"):
+        if omlx and field in ("requested_context_capacity", "requested_top_k", "requested_seed"):
+            continue
         if row[field] is None:
             comparative.append("missing_" + field)
     if not row["artifact_size_bytes"]:
@@ -186,7 +248,9 @@ def metrics(row):
         comparative.append("unspecified_cache_plan")
     if row["requested_concurrency"] != 1:
         comparative.append("unsupported_concurrency")
-    if not ollama or not fullmatch(r"(?:sha256:)?[a-f0-9]{64}", row["model_fingerprint"] or ""):
+    identity = (ollama and (not current or row["fingerprint_source"] == "ollama:/api/tags.digest")
+                or omlx and row["fingerprint_source"] == "operator:sha256")
+    if not identity or not fullmatch(r"(?:sha256:)?[a-f0-9]{64}", row["model_fingerprint"] or ""):
         comparative.append("unverified_model")
 
     # Text deltas expose neither tokenizer boundaries nor visible token counts.
@@ -201,17 +265,27 @@ def metrics(row):
     available.update(client_latency_ms=True, first_visible_content_ms=first is not None,
                      client_generation_ms=row["client_generation_ms"] is not None)
     source = "simulated_end" if row["source"] == "simulated" else "adapter_end"
+    native_source = None
+    token_sources = (source, source)
+    if ollama:
+        native_source = None if failed else "ollama:/api/chat.done"
+        token_sources = ("prompt_eval_count", "eval_count")
+    elif omlx:
+        if row["native_telemetry"] is not None:
+            native_source = "omlx:/v1/chat/completions"
+        token_sources = ("usage.prompt_tokens", "usage.completion_tokens")
     return {
         **rates,
-        "native_source": "ollama:/api/chat.done" if ollama and not failed else None,
+        **({"unsupported_settings": unsupported} if current else {}),
+        "native_source": native_source,
         "comparative_eligible": not comparative,
         "comparative_reasons": comparative,
         "metric_available": available,
         "benchmark_eligible": not reasons,
         "eligibility_reasons": reasons,
         "token_count_source": {
-            key: (native if ollama else source) if row[key] is not None else None
-            for key, native in (("prompt_tokens", "prompt_eval_count"), ("generated_tokens", "eval_count"))
+            key: field if row[key] is not None else None
+            for key, field in zip(("prompt_tokens", "generated_tokens"), token_sources)
         },
         "token_alignment": "unknown" if first is not None and n else "unavailable",
         "timing_quality": "partial" if failed else "content_delivery" if first is not None else "latency_only",
@@ -225,12 +299,30 @@ def metrics(row):
 
 
 def validate_extended(row):
-    validate(row, EXTENDED_0_2_1)
+    current = isinstance(row, dict) and row.get("schema_version") == "0.3.0"
+    validate(row, EXTENDED_0_3_0 if current else EXTENDED_0_2_1)
+    if current:
+        for field, allowed in (
+            ("engine_version_source", {"ollama": "ollama:/api/version", "omlx": "operator"}),
+            ("fingerprint_source", {"ollama": "ollama:/api/tags.digest", "omlx": "operator:sha256"}),
+        ):
+            if row[field] is not None and row[field] != allowed.get(row["engine"]):
+                raise ValueError("Inconsistent metadata provenance")
+        raw = row["native_telemetry"]
+        if row["engine"] == "omlx" and row["source"] == "live":
+            if any(row[k] is not None for k in TELEMETRY_021
+                   if k not in ("prompt_tokens", "generated_tokens", "done_reason")):
+                raise ValueError("Unverified oMLX telemetry")
+            if (row["prompt_tokens"] != (raw or {}).get("usage.prompt_tokens")
+                    or row["generated_tokens"] != (raw or {}).get("usage.completion_tokens")):
+                raise ValueError("Inconsistent usage")
+        elif raw is not None:
+            raise ValueError("Unexpected oMLX telemetry")
     failed = row["status"] == "failed"
     if failed != (row["error"] is not None):
         raise ValueError("Inconsistent error status")
     first, interval = row["first_visible_content_ms"], row["client_generation_ms"]
-    if failed and (interval is not None or any(row[k] is not None for k in TELEMETRY)):
+    if failed and (interval is not None or any(row[k] is not None for k in TELEMETRY if k in row)):
         raise ValueError("Incomplete attempt contains final telemetry")
     if not failed and first is not None and interval is None:
         raise ValueError("Missing content interval")
