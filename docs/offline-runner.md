@@ -2,7 +2,7 @@
 
 See [Ollama smoke validation](ollama.md) for the live adapter and schema changes.
 
-Run these commands from the repository root with Python 3.12. The runner and tests use only the standard library.
+Run these commands from the repository root with Python 3.12. The runner uses the standard library. The full suite also uses Node.js 22 for offline workflow tests.
 
 ```sh
 python3.12 -B -m unittest discover -v
@@ -13,7 +13,7 @@ The second command appends one simulated attempt with a fresh run ID. Its script
 
 ## Contracts and provenance
 
-`aop/schemas.py` defines two executable Python schemas. Both require every key and reject extra fields. Optional values use JSON null.
+`aop/schemas.py` includes the two early schemas described here. See [analytics](sprint-05.md) for later versions. Both require every key and reject extra fields. Optional values use JSON null.
 
 - `LEGACY_0_1_0` describes the 21 columns in the [setup guide](setup-guide.md). `map_legacy` accepts completed test payloads and preserves the fixture's null schema version. The regression tests compare the release file hashes, embedded payload, column order and mapped values. They do not execute n8n.
 - `EXTENDED_0_2_1` records one attempt per line. The caller supplies experiment and run IDs, engine and model identity, and any known version, fingerprint and artifact size. Use a distinct run ID for each retry. The adapter declares the source. The offline command uses the simulator.
