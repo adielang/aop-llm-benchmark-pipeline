@@ -6,7 +6,7 @@ from http.client import HTTPConnection
 from re import fullmatch
 
 from .runner import Config, Delta, End
-from .schemas import CONFIG, validate
+from .schemas import CONFIG, positive, validate
 
 ENDPOINT = "http://127.0.0.1:11434"
 MODEL = "qwen3:4b-instruct-2507-q4_K_M"
@@ -163,3 +163,26 @@ class Ollama:
                               done_reason=obj.get("done_reason"))
             if not ended:
                 raise EOFError("Incomplete stream")
+
+    def residency(self, config):
+        models = self._metadata("/api/ps")["models"]
+        if not isinstance(models, list):
+            return {}
+        digest = config.model_fingerprint.removeprefix("sha256:")
+        matches = []
+        for model in models:
+            identifier = model["digest"].removeprefix("sha256:")
+            if not fullmatch("[0-9a-f]{64}", identifier):
+                return {}
+            if identifier == digest:
+                matches.append(model)
+            elif MODEL in (model.get("name"), model.get("model")):
+                return {}
+        if not matches:
+            return {"resident": False}
+        if len(matches) == 1:
+            model = matches[0]
+            size, context = model.get("size"), model.get("context_length")
+            return dict(resident=True, loaded_model_memory_bytes=size if positive(size) else None,
+                        context_capacity=context if positive(context) else None)
+        return {}

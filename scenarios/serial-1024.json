@@ -1,0 +1,22 @@
+{
+  "scenario_id": "serial-1024-v1",
+  "engines": {
+    "ollama": "qwen3:4b-instruct-2507-q4_K_M",
+    "omlx": "Qwen3-4B-Instruct-2507-4bit"
+  },
+  "prompt_id": "river-v1",
+  "prompt": "The river flows past the old stone bridge. ",
+  "repeat": 112,
+  "instruction": "Continue the story in detail.",
+  "target_prompt_tokens": 1024,
+  "context_capacity": 4096,
+  "max_output_tokens": 128,
+  "min_output_tokens": 64,
+  "temperature": 0,
+  "top_p": 1,
+  "top_k": 1,
+  "seed": 42,
+  "concurrency": 1,
+  "cache_plan": ["cold", "warm"],
+  "repetitions": 3
+}

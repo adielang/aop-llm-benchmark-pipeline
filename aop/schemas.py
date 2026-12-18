@@ -166,6 +166,12 @@ NATIVE_PATHS = {prefix + name for prefix in ("usage.", "timings.", "usage.timing
                 for name in NATIVE_FIELDS}
 
 
+def raw_path(path):
+    return (isinstance(path, str)
+            and fullmatch(r"(usage|metrics|timings)(?:\.[A-Za-z_][A-Za-z_0-9]{0,63})+", path)
+            and not any(word in path.lower() for word in ("secret", "key", "authorization", "password", "credential")))
+
+
 def native_values(values):
     if not isinstance(values, dict):
         return False
@@ -178,7 +184,8 @@ def native_values(values):
     if count(prompt) and count(cached) and cached > prompt:
         return False
     return all(
-        path in NATIVE_PATHS and (count(v) if path.endswith("tokens") else number(v))
+        (count(v) if path.endswith("tokens") else number(v)) if path in NATIVE_PATHS
+        else raw_path(path) and type(v) in (int, float) and -1e308 <= v <= 1e308
         for path, v in values.items())
 
 
@@ -189,6 +196,131 @@ EXTENDED_0_3_0 = {
     "native_source": optional(lambda x: x in ("ollama:/api/chat.done", "omlx:/v1/chat/completions")),
     "unsupported_settings": lambda x: isinstance(x, list),
 }
+
+
+SNAPSHOT = {
+    "timestamp_utc": utc_timestamp,
+    "swap_used_bytes": optional(count),
+    "resident": optional(lambda x: type(x) is bool),
+    "loaded_model_memory_bytes": optional(positive),
+    "context_capacity": optional(positive),
+}
+MLX_SOURCE = "local:mlx-manifest-sha256-v1"
+EXTENDED_0_4_0 = {
+    **EXTENDED_0_3_0,
+    "schema_version": lambda x: x == "0.4.0",
+    "fingerprint_source": optional(lambda x: x in ("ollama:/api/tags.digest", MLX_SOURCE)),
+    "target_prompt_tokens": positive,
+    "repetitions": positive,
+    "primer_run_id": optional(string),
+    "resources_before": lambda x: isinstance(x, dict),
+    "resources_after": lambda x: isinstance(x, dict),
+    "observed_cache_state": optional(lambda x: x in ("cold", "warm")),
+    "observed_context_capacity": optional(positive),
+}
+
+
+CONTROLLED = "0.4.1"
+EXTENDED_0_4_1 = {
+    **EXTENDED_0_4_0,
+    "schema_version": lambda x: x == CONTROLLED,
+    "min_output_tokens": positive,
+    "observed_model_residency": EXTENDED_0_4_0["observed_cache_state"],
+    "observed_cache_state": lambda x: x is None,
+    "prompt_kv_cache_state": lambda x: x is None,
+    "local_manifest_pin_matched": optional(lambda x: x is True),
+    "active_model_verified": lambda x: type(x) is bool,
+    "metric_eligible": EXTENDED_0_4_0["metric_available"],
+}
+
+
+OMLX_FIELDS = {
+    "engine": lambda x: x == "omlx",
+    "source": lambda x: x == "live",
+    "reported_context_capacity": optional(positive),
+    "normalized_usage": lambda x: isinstance(x, dict) and all(number(v) for v in x.values()),
+    "usage_boundaries": lambda x: isinstance(x, dict),
+}
+EXTENDED_0_3_1 = {**EXTENDED_0_3_0, **OMLX_FIELDS, "schema_version": lambda x: x == "0.3.1"}
+EXTENDED_0_4_3 = {**EXTENDED_0_4_1, **OMLX_FIELDS, "schema_version": lambda x: x == "0.4.3"}
+
+# Installed oMLX 0.8.5 server.py, streaming chat usage only.
+USAGE_FIELDS = {
+    "time_to_first_token": ("model_ttft_ms", "stream_start_to_first_model_token"),
+    "time_to_first_visible_token": ("visible_ttft_ms", "stream_start_to_first_visible_delta"),
+    "prompt_eval_duration": ("prompt_eval_ms", "stream_start_to_first_model_token_or_end"),
+    "generation_duration": ("generation_ms", "first_model_token_or_stream_start_to_end"),
+    "total_time": ("total_ms", "stream_start_to_generation_end"),
+    "model_load_duration": ("model_load_ms", "engine_acquisition_over_one_second"),
+    "prompt_tokens_per_second": ("prompt_tokens_per_sec", "uncached_prompt_tokens_per_prompt_eval_second"),
+    "generation_tokens_per_second": ("generation_tokens_per_sec", "completion_tokens_per_generation_second"),
+}
+
+
+def validate_usage(raw):
+    for field in USAGE_FIELDS:
+        value = raw.get("usage." + field)
+        if value is not None and (not number(value) or value > 1e305):
+            raise ValueError("Invalid native usage")
+
+
+def normalized_usage(row):
+    raw = row["native_telemetry"] or {}
+    validate_usage(raw)
+    values, boundaries = {}, {}
+    if row["engine_version"] == "0.8.5":
+        for field, (key, boundary) in USAGE_FIELDS.items():
+            value = raw.get("usage." + field)
+            if value is not None:
+                values[key] = round(value * 1000, 9) if key.endswith("_ms") else value
+                boundaries[key] = boundary
+    return dict(normalized_usage=values, usage_boundaries=boundaries,
+                prompt_eval_cached_count=raw.get("usage.prompt_tokens_details.cached_tokens"))
+
+
+def observations(row):
+    before, after = row["resources_before"], row["resources_after"]
+    state = None
+    if row["status"] == "completed" and after["resident"] is True:
+        if before["resident"] is False:
+            state = "cold"
+        elif before["resident"] is True:
+            state = "warm"
+    result = dict(observed_cache_state=state, observed_context_capacity=(None if row["schema_version"] == "0.4.3"
+                                                else after["context_capacity"]),
+                  loaded_model_memory_bytes=after["loaded_model_memory_bytes"])
+    if row["schema_version"] in (CONTROLLED, "0.4.3"):
+        result.update(observed_model_residency=state, observed_cache_state=None,
+                      prompt_kv_cache_state=None)
+    return result
+
+
+def controlled_reasons(row):
+    reasons = []
+    if row["engine"] == "ollama" and row["prompt_eval_cached_count"] is not None and (
+            row["prompt_eval_cached_count"] > (row["prompt_tokens"] or 0)
+            or row["observed_cache_state"] == "cold" and row["prompt_eval_cached_count"] > 0):
+        reasons.append("conflicting_cache_evidence")
+    if row["prompt_tokens"] != row["target_prompt_tokens"]:
+        reasons.append("prompt_target_mismatch")
+    budget = row["requested_max_output_tokens"]
+    if not budget or not row["generated_tokens"] or row["generated_tokens"] > budget:
+        reasons.append("invalid_output_count")
+    if row["done_reason"] not in ("stop", "length"):
+        reasons.append("unverified_completion")
+    capacity = row["requested_context_capacity"]
+    if not capacity or row["observed_context_capacity"] != capacity or (
+            row["target_prompt_tokens"] + (budget or 0) > capacity):
+        reasons.append("unverified_context")
+    residency = row.get("observed_model_residency", row["observed_cache_state"])
+    if not residency or residency != row["requested_cache_state"]:
+        reasons.append("unverified_cache_condition")
+    if not row["trial_iteration"] or row["trial_iteration"] > row["repetitions"]:
+        reasons.append("invalid_iteration")
+    if row["requested_cache_state"] == "warm" and not row["warm_up"] and (
+            not row["primer_run_id"] or row["primer_run_id"] == row["run_id"]):
+        reasons.append("missing_primer")
+    return reasons
 
 
 def rate(tokens, duration_ns):
@@ -221,11 +353,26 @@ def metrics(row):
         reasons.append("zero_latency")
 
     ollama = row["engine"] == "ollama" and row["source"] == "live"
-    current = row["schema_version"] == "0.3.0"
+    revised = row["schema_version"] in (CONTROLLED, "0.4.3")
+    controlled = revised or row["schema_version"] == "0.4.0"
+    enhanced = row["schema_version"] in ("0.3.1", "0.4.3")
+    current = enhanced or controlled or row["schema_version"] == "0.3.0"
     omlx = current and row["engine"] == "omlx" and row["source"] == "live"
-    unsupported = [k for k in ("context_capacity", "top_k", "seed")
+    unmapped = ("context_capacity",) if enhanced else ("context_capacity", "top_k", "seed")
+    unsupported = [k for k in unmapped
                    if omlx and row["requested_" + k] is not None]
+    if revised:
+        for phase in ("before", "after"):
+            swap = row["resources_" + phase]["swap_used_bytes"]
+            if swap is None:
+                reasons.append("missing_swap_" + phase)
+            elif swap != 0:
+                reasons.append("nonzero_swap_" + phase)
+        if (n or 0) < row["min_output_tokens"]:
+            reasons.append("insufficient_output_tokens")
     comparative = reasons.copy()
+    if controlled:
+        comparative.extend(controlled_reasons(row))
     if unsupported:
         comparative.append("unsupported_settings")
     if omlx and row["prompt_tokens"] is None:
@@ -238,7 +385,7 @@ def metrics(row):
                   "model_fingerprint", "fingerprint_source", "requested_context_capacity",
                   "requested_max_output_tokens", "requested_temperature", "requested_top_p",
                   "requested_top_k", "requested_seed"):
-        if omlx and field in ("requested_context_capacity", "requested_top_k", "requested_seed"):
+        if omlx and not enhanced and field in ("requested_context_capacity", "requested_top_k", "requested_seed"):
             continue
         if row[field] is None:
             comparative.append("missing_" + field)
@@ -249,9 +396,25 @@ def metrics(row):
     if row["requested_concurrency"] != 1:
         comparative.append("unsupported_concurrency")
     identity = (ollama and (not current or row["fingerprint_source"] == "ollama:/api/tags.digest")
-                or omlx and row["fingerprint_source"] == "operator:sha256")
+                or omlx and row["fingerprint_source"] == (MLX_SOURCE if controlled else "operator:sha256"))
     if not identity or not fullmatch(r"(?:sha256:)?[a-f0-9]{64}", row["model_fingerprint"] or ""):
         comparative.append("unverified_model")
+
+    if enhanced:
+        comparative.append("unverified_effective_settings")
+        if not revised:
+            comparative.append("unverified_active_model")
+            reasons = comparative.copy()
+    if revised:
+        active = bool(ollama and identity and row["resources_after"]["resident"] is True
+                      and fullmatch(r"(?:sha256:)?[a-f0-9]{64}", row["model_fingerprint"] or ""))
+        if not active:
+            comparative.append("unverified_active_model")
+        if omlx and not row["local_manifest_pin_matched"]:
+            comparative.append("unpinned_local_manifest")
+        if row["requested_cache_state"] == "cold" and row["primer_run_id"] is not None:
+            comparative.append("unexpected_primer")
+        reasons = comparative.copy()
 
     # Text deltas expose neither tokenizer boundaries nor visible token counts.
     rates = {
@@ -264,6 +427,10 @@ def metrics(row):
     available = {key: value is not None for key, value in rates.items()}
     available.update(client_latency_ms=True, first_visible_content_ms=first is not None,
                      client_generation_ms=row["client_generation_ms"] is not None)
+    if revised:
+        eligible = {k: present and not reasons for k, present in available.items()}
+        if not row["client_generation_ms"]:
+            eligible["client_generation_ms"] = False
     source = "simulated_end" if row["source"] == "simulated" else "adapter_end"
     native_source = None
     token_sources = (source, source)
@@ -276,6 +443,10 @@ def metrics(row):
         token_sources = ("usage.prompt_tokens", "usage.completion_tokens")
     return {
         **rates,
+        **(normalized_usage(row) if enhanced else {}),
+        **({"active_model_verified": active,
+            "metric_eligible": eligible}
+           if revised else {}),
         **({"unsupported_settings": unsupported} if current else {}),
         "native_source": native_source,
         "comparative_eligible": not comparative,
@@ -299,19 +470,45 @@ def metrics(row):
 
 
 def validate_extended(row):
-    current = isinstance(row, dict) and row.get("schema_version") == "0.3.0"
-    validate(row, EXTENDED_0_3_0 if current else EXTENDED_0_2_1)
+    version = row.get("schema_version") if isinstance(row, dict) else None
+    current = version in ("0.3.0", "0.3.1")
+    revised = version in (CONTROLLED, "0.4.3")
+    controlled = revised or version == "0.4.0"
+    if controlled:
+        validate(row, EXTENDED_0_4_3 if version == "0.4.3" else
+                 EXTENDED_0_4_1 if revised else EXTENDED_0_4_0)
+        if revised and row["local_manifest_pin_matched"] and (
+                row["fingerprint_source"] != MLX_SOURCE or not row["model_fingerprint"]):
+            raise ValueError("Missing local manifest")
+        current = True
+        for snapshot in (row["resources_before"], row["resources_after"]):
+            validate(snapshot, SNAPSHOT)
+            if version == "0.4.3":
+                if snapshot["loaded_model_memory_bytes"] is not None:
+                    raise ValueError("Unverified oMLX memory")
+                continue
+            if row["engine"] != "ollama" and snapshot["resident"] is not None:
+                raise ValueError("Unsupported residency probe")
+            if snapshot["resident"] is not True and any(snapshot[k] is not None for k in
+                    ("loaded_model_memory_bytes", "context_capacity")):
+                raise ValueError("Missing residency evidence")
+        if any(row[k] != v for k, v in observations(row).items()):
+            raise ValueError("Inconsistent resource evidence")
+    else:
+        validate(row, EXTENDED_0_3_1 if version == "0.3.1" else
+                 EXTENDED_0_3_0 if current else EXTENDED_0_2_1)
     if current:
         for field, allowed in (
             ("engine_version_source", {"ollama": "ollama:/api/version", "omlx": "operator"}),
-            ("fingerprint_source", {"ollama": "ollama:/api/tags.digest", "omlx": "operator:sha256"}),
+            ("fingerprint_source", {"ollama": "ollama:/api/tags.digest", "omlx": MLX_SOURCE if controlled else "operator:sha256"}),
         ):
             if row[field] is not None and row[field] != allowed.get(row["engine"]):
                 raise ValueError("Inconsistent metadata provenance")
         raw = row["native_telemetry"]
         if row["engine"] == "omlx" and row["source"] == "live":
             if any(row[k] is not None for k in TELEMETRY_021
-                   if k not in ("prompt_tokens", "generated_tokens", "done_reason")):
+                   if k not in ("prompt_tokens", "generated_tokens", "done_reason")
+                   and not (version in ("0.3.1", "0.4.3") and k == "prompt_eval_cached_count")):
                 raise ValueError("Unverified oMLX telemetry")
             if (row["prompt_tokens"] != (raw or {}).get("usage.prompt_tokens")
                     or row["generated_tokens"] != (raw or {}).get("usage.completion_tokens")):
@@ -322,7 +519,10 @@ def validate_extended(row):
     if failed != (row["error"] is not None):
         raise ValueError("Inconsistent error status")
     first, interval = row["first_visible_content_ms"], row["client_generation_ms"]
-    if failed and (interval is not None or any(row[k] is not None for k in TELEMETRY if k in row)):
+    terminal_fields = TELEMETRY.keys() & row.keys()
+    if controlled:
+        terminal_fields.discard("loaded_model_memory_bytes")
+    if failed and (interval is not None or any(row[k] is not None for k in terminal_fields)):
         raise ValueError("Incomplete attempt contains final telemetry")
     if not failed and first is not None and interval is None:
         raise ValueError("Missing content interval")

@@ -6,12 +6,13 @@ from dataclasses import asdict, replace
 from http.client import HTTPConnection
 
 from .runner import Config, Delta, End
-from .schemas import CONFIG, NATIVE_PATHS, validate
+from .schemas import CONFIG, NATIVE_PATHS, positive, raw_path, validate, validate_usage
 
 ENDPOINT = "http://127.0.0.1:8000"
 MODEL = "Qwen3-4B-Instruct-2507-4bit"
 LIMIT = 1 << 20
-OPTIONS = {"max_output_tokens": "max_tokens", "temperature": "temperature", "top_p": "top_p"}
+OPTIONS = {"max_output_tokens": "max_tokens", "temperature": "temperature", "top_p": "top_p",
+           "top_k": "top_k", "seed": "seed"}
 
 
 class ModelMismatch(ValueError):
@@ -79,10 +80,12 @@ def collect(raw, obj, prefix=""):
         if "." in key or value is None:
             continue
         path = prefix + key
-        if path in NATIVE_PATHS:
+        if path in NATIVE_PATHS or (raw_path(path) and type(value) in (float, int)):
             if path in raw and raw[path] != value:
                 raise ValueError("Conflicting native values")
             raw[path] = value
+        elif isinstance(value, dict) and raw_path(path):
+            collect(raw, value, path + ".")
         elif path in ("usage", "metrics", "timings", "usage.timings",
                       "usage.prompt_tokens_details", "usage.completion_tokens_details"):
             if not isinstance(value, dict):
@@ -134,6 +137,7 @@ def parse(response):
         collect(raw, obj)
     if not done or not reason:
         raise EOFError("Missing finish reason or DONE")
+    validate_usage(raw)
     yield End(prompt_tokens=raw.get("usage.prompt_tokens"),
               generated_tokens=raw.get("usage.completion_tokens"),
               done_reason=reason, native_telemetry=raw or None)
@@ -141,6 +145,7 @@ def parse(response):
 
 class OMLX:
     source = "live"
+    reported_context_capacity = None
 
     def __init__(self, api_key, endpoint=ENDPOINT, timeout=120):
         if endpoint != ENDPOINT or timeout <= 0:
@@ -154,7 +159,7 @@ class OMLX:
         # Also catch accidental reuse of the credential in operator metadata.
         def contains(value):
             if isinstance(value, dict):
-                return any(contains(v) for v in value.values())
+                return any(contains(k) or contains(v) for k, v in value.items())
             if isinstance(value, list):
                 return any(contains(v) for v in value)
             if isinstance(value, str):
@@ -183,6 +188,7 @@ class OMLX:
             conn.close()
 
     def discover(self, config: Config) -> Config:
+        self.reported_context_capacity = None
         validate(asdict(config), CONFIG)
         if config.engine != "omlx" or config.model != MODEL:
             raise ModelMismatch
@@ -199,9 +205,29 @@ class OMLX:
         models = obj.get("data")
         if not isinstance(models, list) or sum(m.get("id") == MODEL for m in models) != 1:
             raise ModelMismatch
+        capacity = next(m for m in models if m.get("id") == MODEL).get("max_model_len")
+        if positive(capacity):
+            self.reported_context_capacity = capacity
         return replace(config, engine_version_source="operator" if config.engine_version else None,
                        fingerprint_source="operator:sha256" if digest else None,
                        quantization=None, model_format=None)
+
+    def residency(self, config):
+        if config.engine != "omlx" or config.model != MODEL:
+            raise ModelMismatch
+        with self._request("/v1/models/status") as response:
+            models = decode(response.read(LIMIT + 1)).get("models")
+            if response.length or not isinstance(models, list):
+                raise ValueError("Invalid model status")
+        matches = [m for m in models if m.get("id") == MODEL]
+        if len(matches) != 1:
+            raise ModelMismatch
+        entry = matches[0]
+        loaded = entry.get("loaded")
+        if type(loaded) is not bool or entry.get("is_loading") is not False:
+            loaded = None
+        capacity = entry.get("max_context_window")
+        return dict(resident=loaded, context_capacity=capacity if positive(capacity) else None)
 
     def stream(self, config: Config, prompt: str):
         if config.engine != "omlx" or config.model != MODEL:

@@ -10,7 +10,7 @@ from unittest.mock import patch
 from aop.__main__ import main
 from aop.omlx import MODEL, ModelMismatch, OMLX
 from aop.runner import Config, measure
-from aop.schemas import metrics, validate_extended
+from aop.schemas import EXTENDED_0_3_0, metrics, validate_extended
 
 KEY = "synthetic-test-secret"
 CONFIG = Config("exp", "run", "omlx", MODEL, requested_max_output_tokens=128,
@@ -85,8 +85,8 @@ class AdapterTests(unittest.TestCase):
         payload = json.loads(self.conn.request.call_args.args[2])
         self.assertEqual(payload, dict(model=MODEL, messages=[dict(role="user", content="test")],
                                        stream=True, stream_options={"include_usage": True},
-                                       temperature=0, top_p=0.9, max_tokens=128))
-        self.assertEqual(row["unsupported_settings"], ["context_capacity", "top_k", "seed"])
+                                       temperature=0, top_p=0.9, top_k=10, seed=42, max_tokens=128))
+        self.assertEqual(row["unsupported_settings"], ["context_capacity"])
         self.assertIsNone(row["observed_temperature"])
         self.assertIn("unsupported_settings", row["comparative_reasons"])
 
@@ -107,7 +107,8 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(raw["usage.prompt_tokens_details.cached_tokens"], 4)
         self.assertEqual(raw["usage.generation_time"], 9)
         self.assertEqual(raw["timings.prompt_ms"], 1.25)
-        for k in ("prompt_eval_ns", "generation_ns", "observed_cache_state", "prompt_eval_cached_count"):
+        self.assertEqual(row["prompt_eval_cached_count"], 4)
+        for k in ("prompt_eval_ns", "generation_ns", "observed_cache_state"):
             self.assertIsNone(row[k])
         for change in (dict(generation_ns=1), dict(prompt_tokens=1),
                        dict(native_telemetry=raw | {"private": KEY})):
@@ -166,6 +167,12 @@ class AdapterTests(unittest.TestCase):
             requested_cache_state="cold", trial_iteration=1, requested_temperature=0, requested_top_p=1))
         row = self.attempt(config=config)
         self.assertEqual(row["fingerprint_source"], "operator:sha256")
+        self.assertFalse(row["comparative_eligible"])
+        self.assertIn("unverified_active_model", row["comparative_reasons"])
+        row = {k: row[k] for k in EXTENDED_0_3_0}
+        row["schema_version"] = "0.3.0"
+        row.update(metrics(row))
+        validate_extended(row)
         self.assertTrue(row["comparative_eligible"], row["comparative_reasons"])
         for change in (dict(purpose="diagnostic"), dict(fingerprint_source="ollama:/api/tags.digest"),
                        dict(engine_version_source=None), dict(model_fingerprint=None)):

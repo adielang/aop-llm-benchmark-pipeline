@@ -128,6 +128,9 @@ def measure(config: Config, adapter: Adapter, prompt: str,
         first_visible_content_ms=None if first is None else (first - start) / 1e6,
         client_generation_ms=None if error or first is None else (last - first) / 1e6,
     )
+    if config.engine == "omlx" and adapter.source == "live":
+        row.update(schema_version="0.3.1",
+                   reported_context_capacity=getattr(adapter, "reported_context_capacity", None))
     row.update(metrics(row))
     validate_extended(row)
     # Optional adapter privacy check runs outside all measured intervals.

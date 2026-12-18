@@ -12,6 +12,9 @@ from .runner import Config, Delta, End, Simulated, run
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
+    if args[:1] == ["scenario"]:
+        from .scenario import main as scenario_main
+        return scenario_main(args[1:])
     parser = argparse.ArgumentParser(description="Append an offline simulation or run ollama-smoke or omlx-smoke ARCHIVE")
     is_omlx = args[:1] == ["omlx-smoke"]
     smoke = is_omlx or args[:1] == ["ollama-smoke"]
