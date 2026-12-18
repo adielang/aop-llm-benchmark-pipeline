@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.2.0 · Unreleased
+## v0.2.0
 
 - Added offline simulation, Ollama and oMLX adapters, serial scenarios, model identity checks and metric eligibility rules.
 - Added JSONL validation, a 119-column analytics table and an inactive single-row n8n workflow with strict read-back.

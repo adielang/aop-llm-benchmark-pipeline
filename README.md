@@ -2,11 +2,11 @@
 
 Adi Rahadi · Art Destiny AI Engineering Lab
 
-**v0.2.0 release candidate · awaiting approval** · [Readiness report](docs/sprint-06.md) · [Release history](CHANGELOG.md)
+**v0.2.0 · Sandbox validated** · [Readiness report](docs/sprint-06.md) · [Release history](CHANGELOG.md)
 
 AOP records local LLM attempts, keeps their measurement evidence in JSONL and prepares selected data for Google Sheets. The offline path works without a model, account or network connection. The synthetic fixtures exercise validation and ingestion. They provide no performance evidence.
 
-All 88 offline tests passed. On 18 December 2026, the operator confirmed all nine RC cases in n8n 3.6.5 with Google Sheets node 4.7. Five individual writes passed live read-back. RC-008 used simulated read-back data. See the [draft release notes](docs/release-v0.2.0.md).
+All 88 offline tests passed. On 18 December 2026, the operator confirmed all nine RC cases in n8n 3.6.5 with Google Sheets node 4.7. Five individual writes passed live read-back. RC-008 used simulated read-back data. See the [release notes](docs/release-v0.2.0.md).
 
 ## Run offline
 

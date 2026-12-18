@@ -1,6 +1,6 @@
 # AOP LLM Benchmark Pipeline v0.2.0
 
-This release candidate adds an offline simulator, serial benchmark scenarios and streaming adapters for Ollama and oMLX. The importer validates a complete JSONL archive before emitting 119-column analytics rows. It preserves measurement exclusions and per-metric eligibility for review.
+This release adds an offline simulator, serial benchmark scenarios and streaming adapters for Ollama and oMLX. The importer validates a complete JSONL archive before emitting 119-column analytics rows. It preserves measurement exclusions and per-metric eligibility for review.
 
 ## Using the workflow
 
