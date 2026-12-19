@@ -2,9 +2,48 @@
 
 Adi Rahadi · Art Destiny AI Engineering Lab
 
-**v0.2.0** · [Run offline](#run-offline) · [Sandbox evidence](docs/sprint-06.md) · [Release notes](docs/release-v0.2.0.md) · [Release history](CHANGELOG.md)
+**v0.2.0** · [Dashboard prototype](#looker-studio-prototype) · [Run offline](#run-offline) · [Sandbox evidence](docs/sprint-06.md) · [Release notes](docs/release-v0.2.0.md) · [Release history](CHANGELOG.md)
 
-AOP records local LLM benchmark attempts in a versioned JSONL archive. It keeps the evidence behind each measurement, including why a result was excluded. You can review the archive offline or send selected analytics rows to Google Sheets.
+AOP helps teams evaluating local LLM infrastructure decide which measurements they can use in an engine comparison. It records benchmark attempts from Ollama and oMLX, preserves the reasons for exclusions and checks each metric separately.
+
+Python validates the JSONL archive and maps each attempt to 119 fields. An n8n workflow checks for duplicate IDs and verifies Google Sheets writes. A Looker Studio prototype shows which metrics meet the reporting rules.
+
+## Looker Studio prototype
+
+The six-page prototype uses a separate Google Sheets workbook with **five synthetic fixtures**. Full dashboard acceptance is pending. These results validate reporting logic and establish no performance advantage for either engine.
+
+![Benchmark Overview showing five completed attempts, five distinct IDs, one eligible attempt and two exclusions](assets/screenshots/sprint-07.3/01-benchmark-overview.png)
+
+All five runs finished. Two were excluded, one was a warm-up and one was diagnostic. Only one qualified for client latency and time to first visible content. None qualified for formal cross-engine comparison.
+
+<details>
+<summary>Metric Eligibility · Why five available measurements can yield zero qualifying results</summary>
+
+![Metric Eligibility showing five available client generation intervals and zero qualifying intervals](assets/screenshots/sprint-07.3/04-metric-eligibility.png)
+
+The dashboard counts a metric as available when a valid run ID has both a recorded value and a matching availability flag. Qualification also requires the attempt and the individual metric to pass their eligibility checks.
+
+</details>
+
+<details>
+<summary>Data Integrity · Check for duplicate IDs, blank IDs and contract exceptions</summary>
+
+![Data Integrity showing five rows, five distinct IDs, zero blank IDs, zero excess ID rows and zero contract exceptions](assets/screenshots/sprint-07.3/05-data-integrity.png)
+
+This page checks the full worksheet independently of the exploration filters. Its counters cannot verify every source cell.
+
+</details>
+
+### Engineering review
+
+| Check | Result |
+| --- | --- |
+| Offline regression | All 88 automated tests passed during engineering review. |
+| Dashboard baseline | 16/16 counts matched the Python importer across eight metrics, with one available count and one qualifying count per metric. |
+| Fault injection | The operator observed the expected KPI changes in 5/5 isolated cases covering duplicate and blank IDs, an invalid version, an invalid class and an invalid formal eligibility flag. |
+| Screenshot integrity | The operator confirmed 6/6 SHA-256 matches after transfer. Three of the six pages are shown here. |
+
+**Sprint 07.3 backlog.** The connector exposed 111 of 119 raw fields. The eight omitted oMLX fields were blank across all five fixtures. The cause remains unconfirmed. Open work includes schema verification, dashboard layout and audit corrections, and tests for missing values, filter behavior, access and refresh.
 
 ## Architecture
 
@@ -19,7 +58,7 @@ flowchart TD
         stream --> checks["Measurement integrity checks"]
         sim["Offline simulator"] -->|Synthetic attempt| checks
         checks --> archive[("Versioned local JSONL archive")]
-        archive --> analytics["Validate the full archive and check warm-up links<br/>Map each attempt to 119 fields"]
+        archive --> analytics["Python analytics · Validate the archive and check warm-up links<br/>Map each attempt to 119 fields"]
     end
 
     analytics -->|Manual handoff| caller["External trusted caller<br/>Manual invocation by a single writer"]
@@ -39,24 +78,20 @@ flowchart TD
         verify -->|Yes| success["Write verified"]
     end
 
-    sheet -.-> dashboard["Planned · Looker Studio dashboard"]
-    classDef planned fill:#f1f5f9,stroke:#64748b,color:#0f172a,stroke-dasharray:5 4
+    sheet -.->|Manual copy of five reconciled synthetic rows| fixtures[("Separate fixture workbook")]
+    fixtures --> dashboard["Looker Studio prototype<br/>Coverage, eligibility and data integrity"]
     classDef storage fill:#dbeafe,stroke:#2563eb,color:#172554
-    class archive,sheet storage
-    class dashboard planned
+    class archive,sheet,fixtures storage
 ```
 
 The JSONL archive is the source of truth. Sheets represents both missing fields and explicit nulls as blank cells. Keep the original archive in order so the importer can check each warm measurement against its earlier primer.
 
-### What the release verified
+### v0.2.0 sandbox verification
 
 | Scope | Evidence |
 | --- | --- |
-| Offline | All 88 automated tests passed. |
 | Sandbox | On 18 December 2026, the operator confirmed 9/9 RC cases in n8n 3.6.5 with Google Sheets node 4.7. Five synthetic rows passed live read-back in separate calls. |
 | Simulated failures | RC-008 used simulated read-back rows. It did not exercise live Sheets write failures. |
-
-Synthetic fixtures exercise validation and ingestion. They provide no evidence of engine performance or production readiness.
 
 ## Run offline
 
@@ -67,6 +102,8 @@ python3.12 -B -m unittest discover
 python3.12 -B -m aop scenario scenarios/serial-1024.json
 python3.12 -B -m aop.analytics tests/fixtures/analytics.ndjson
 ```
+
+Expect a valid scenario with seven planned attempts per engine and five JSON rows from the separate fixture archive. These commands reproduce the offline checks. The hosted dashboard and private workbook are outside the offline setup.
 
 To exercise the [simulator](docs/offline-runner.md) separately, use a fresh temporary directory.
 
@@ -97,7 +134,7 @@ Bind credentials only in the sandbox and restrict access to the test document. C
 
 ### Limits on engine comparisons
 
-The importer sets `formal_cross_engine_eligible` to `false` for every row. Nonzero swap invalidated the previous controlled series. Swap remediation and runtime attestation remain pending. Formal engine comparison, Looker Studio integration and production hardening remain deferred. See the [limitations and sandbox evidence](docs/sprint-06.md).
+The importer sets `formal_cross_engine_eligible` to `false` for every row. Nonzero swap invalidated the previous controlled series. Swap remediation and runtime attestation remain pending. Formal engine comparison, real-data dashboard integration and production hardening remain deferred. See the [limitations and sandbox evidence](docs/sprint-06.md).
 
 ## v0.1.0 sandbox
 
